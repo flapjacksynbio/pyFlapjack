@@ -25,22 +25,20 @@ def main(argv):
     if len(argv)<3:
         print('''
         Usage:
-            python simulate.py "<Assay name>" "<Description>"
+            python simulate_repressilator.py "<Assay name>" "<Description>"
         ''')
         return
     assay_name = argv[1]
     assay_description = argv[2]
 
-    # Make connection to Flapjack
-    fj = Flapjack(url_base='localhost:8000')
-    fj.log_in(username='tim', password='chicken')
+    fj = Flapjack.from_env()
 
     # Create a new study or re-use existing study
     study_name = 'Repressilator simulation'
-    study = fj.get('study', name=study_name)
+    study = fj.get('study', name=study_name, is_owner=True)
     if len(study)==0:
         study = fj.create('study', 
-                            name=study_name, 
+                            name=study_name, public=False,
                             description='Simulation of repressilator'
                             )
 
@@ -62,7 +60,7 @@ def main(argv):
         strain = fj.create('strain', name='Simulated strain', description='Gompertz growth model')
 
     # Get or create the DNA and vector
-    dna = fj.get('dna', name='pSREP')
+    dna = fj.get('dna', name='pREP1')
     if len(dna)==0:
         dna = fj.create('dna', name='pREP1')
     vector = fj.get('vector', name='pREP1')
@@ -89,37 +87,25 @@ def main(argv):
         sample = fj.create('sample',
                         row=1, col=i,
                         media=media.id[0],
-                        strain=strain.id[0],
+                        strain=[strain.id[0]],
                         vector=vector.id[0],
                         assay=assay.id[0],
                         )
         # Create the measurements for this sample
         dt = 24/100
         p = [0, 5, 0]
+        series = [[] for _ in range(4)]
         for t in range(100):
             growth_rate = flapjack.gompertz_growth_rate(t*dt, 0.01, 1, 1, 4)
             odval = flapjack.gompertz(t*dt, 0.01, 1, 1, 4)
-            measurement = fj.create('measurement', 
-                                    signal=signal1.id[0], 
-                                    time=t * dt, 
-                                    value=p[0] * odval + np.random.normal(scale=5/3), 
-                                    sample=sample.id[0])
-            measurement = fj.create('measurement', 
-                                    signal=signal2.id[0], 
-                                    time=t * dt, 
-                                    value=p[1] * odval + np.random.normal(scale=5/3), 
-                                    sample=sample.id[0])
-            measurement = fj.create('measurement', 
-                                    signal=signal3.id[0], 
-                                    time=t * dt, 
-                                    value=p[2] * odval + np.random.normal(scale=5/3), 
-                                    sample=sample.id[0])
-            od_measurement = fj.create('measurement',
-                                    signal=od.id[0], 
-                                    time=t*dt, 
-                                    value=odval + np.random.normal(scale=0.05), 
-                                    sample=sample.id[0])
+            series[0].append(p[0] * odval + np.random.normal(scale=5/3))
+            series[1].append(p[1] * odval + np.random.normal(scale=5/3))
+            series[2].append(p[2] * odval + np.random.normal(scale=5/3))
+            series[3].append(odval + np.random.normal(scale=0.05))
             p = step(p, growth_rate, dt)
+        for channel, values in zip([signal1, signal2, signal3, od], series):
+            fj.upload_measurements({"Time": np.arange(100) * dt, "Measurement": values},
+                                   sample=sample.id[0], signal=channel.id[0])
 
 if __name__=='__main__':
     main(sys.argv)

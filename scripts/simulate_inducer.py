@@ -14,22 +14,20 @@ def main(argv):
     if len(argv)<3:
         print('''
         Usage:
-            python simulate.py "<Assay name>" "<Description>"
+            python simulate_inducer.py "<Assay name>" "<Description>"
         ''')
         return
     assay_name = argv[1]
     assay_description = argv[2]
 
-    # Make connection to Flapjack
-    fj = Flapjack(url_base='localhost:8000')
-    fj.log_in(username='tim', password='chicken')
+    fj = Flapjack.from_env()
 
     # Create a new study or re-use existing study
     study_name = 'Inducible promoter simulation'
-    study = fj.get('study', name=study_name)
+    study = fj.get('study', name=study_name, is_owner=True)
     if len(study)==0:
         study = fj.create('study', 
-                            name=study_name, 
+                            name=study_name, public=False,
                             description='Simulation of inducible gene expression'
                             )
 
@@ -84,7 +82,7 @@ def main(argv):
         sample = fj.create('sample',
                         row=1, col=i,
                         media=media.id[0],
-                        strain=strain.id[0],
+                        strain=[strain.id[0]],
                         vector=vector.id[0],
                         assay=assay.id[0],
                         )
@@ -92,20 +90,16 @@ def main(argv):
         # Create the measurements for this sample
         dt = 24/100
         p = 0
+        series = [[] for _ in range(2)]
         for t in range(100):
             growth_rate = flapjack.gompertz_growth_rate(t*dt, 0.01, 1, 1, 4)
             odval = flapjack.gompertz(t*dt, 0.01, 1, 1, 4)
-            measurement = fj.create('measurement', 
-                                    signal=signal.id[0], 
-                                    time=t * dt, 
-                                    value=p * odval, 
-                                    sample=sample.id[0])
-            od_measurement = fj.create('measurement',
-                                    signal=od.id[0], 
-                                    time=t*dt, 
-                                    value=odval, 
-                                    sample=sample.id[0])
+            series[0].append(p * odval)
+            series[1].append(odval)
             p = step(p, conc, growth_rate, dt)
+        for channel, values in zip([signal, od], series):
+            fj.upload_measurements({"Time": np.arange(100) * dt, "Measurement": values},
+                                   sample=sample.id[0], signal=channel.id[0])
         
 if __name__=='__main__':
     main(sys.argv)

@@ -1,458 +1,432 @@
-import io
-import requests
-from requests.exceptions import HTTPError
-from requests_jwt import JWTAuth
-import websockets
-import asyncio
+"""Synchronous HTTP and WebSocket client for Flapjack."""
+
 import json
-import plotly
-from plotly.io import from_json, read_json
-from tqdm import tqdm
-import pandas as pd
+import os
+from pathlib import Path
+from urllib.parse import urlencode, urlsplit
+
 import numpy as np
+import pandas as pd
+import requests
+from plotly.io import from_json
+from websockets.exceptions import InvalidStatus
+from websockets.sync.client import connect
 
-plot_option_keys = [
-    'normalize',
-    'subplots',
-    'markers',
-    'plot'
-]
+__all__ = ["Flapjack", "FlapjackError", "UploadError"]
 
-index_params = [
-    'biomass_signal',
-    'ref_signal',
-    'analyte',
-    'analyte1',
-    'analyte2'
-]
+_SELECTORS = ("study", "assay", "sample", "vector", "media", "strain")
+_ID_PARAMS = ("biomass_signal", "ref_signal", "analyte", "analyte1", "analyte2")
+_PLOT = dict(normalize="None", subplots="Signal", markers="Plasmid", plot="Mean +/- std")
 
-replace_columns_with_ids = [
-    #'dnas'
-]
 
-# Main class that provides access to flapjack
-class Flapjack():
-    models = [
-        'study',
-        'assay',
-        'sample',
-        'strain',
-        'media',
-        'vector',
-        'dna',
-        'signal',
-        'chemical',
-        'supplement',
-        'measurement'
-    ]
-    
-    def __init__(self, url_base = 'localhost:8000'):
-        self.http_url_base = 'http://' + url_base
-        self.ws_url_base = 'ws://' + url_base
-        self.access_token = None
-        self.refresh_token = None
-        self.username = None
+class FlapjackError(RuntimeError):
+    """The server rejected an operation or returned an unexpected response."""
 
-    def __del__(self):
-        self.log_out()
-        
-    def handle_response(self, s):
-        return True
-        
-    # Sign in to the server
+
+class UploadError(FlapjackError):
+    """The assay already exists. Inspect assay_id before attempting another import."""
+
+    def __init__(self, assay_id, message):
+        self.assay_id = assay_id
+        super().__init__(f"Inspect assay {assay_id} before retrying. {message}")
+
+
+def _native(value):
+    """Convert pandas and NumPy inputs before JSON serialization."""
+    if isinstance(value, np.generic):
+        return value.item()
+    if isinstance(value, dict):
+        return {k: _native(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple, np.ndarray, pd.Series, pd.Index)):
+        return [_native(v) for v in value]
+    return value
+
+
+def _ids(value):
+    values = _native(value)
+    if not isinstance(values, list):
+        values = [values]
+    result = []
+    for item in values:
+        if isinstance(item, str) and item.isdecimal():
+            item = int(item)
+        if type(item) is not int or item < 1:
+            raise ValueError("Expected positive integer IDs")
+        result.append(item)
+    return result
+
+
+def _table(encoded):
+    # WebSocket tables use pandas' columns orientation and string row keys.
+    return pd.DataFrame(json.loads(encoded)).reset_index(drop=True)
+
+
+def _one(value):
+    ids = _ids(value)
+    if len(ids) != 1:
+        raise ValueError("Expected exactly one ID")
+    return ids[0]
+
+
+def _base(url, schemes, suffix):
+    url = url.rstrip("/")
+    parts = urlsplit(url)
+    if (parts.scheme not in schemes or not parts.hostname or parts.username is not None
+            or parts.query or parts.fragment):
+        raise ValueError(f"Expected a {schemes[0]} or {schemes[1]} base URL")
+    return url.removesuffix(suffix)
+
+
+class Flapjack:
+    """Connect to a host, deployment prefix or HTTP API root.
+
+    The optional ws_url is the corresponding WebSocket root. The timeout
+    applies to each HTTP request and each wait for a WebSocket frame.
+    """
+
+    models = ["study", "assay", "sample", "strain", "media", "vector", "dna",
+              "signal", "chemical", "supplement", "measurement"]
+    lookups = ["vectorall", "user", "assays_in_study", "vector_in_assay",
+               "strain_in_assay", "media_in_assay", "signal_in_assay"]
+
+    def __init__(self, url_base="localhost:8000", *, ws_url=None, timeout=120,
+                 max_size=64 * 1024 * 1024):
+        if "://" not in url_base:
+            url_base = "http://" + url_base
+        self.http_url_base = _base(url_base, ("http", "https"), "/api")
+        self.ws_url_base = (_base(ws_url, ("ws", "wss"), "/ws") if ws_url
+                            else "ws" + self.http_url_base[4:])
+        self.timeout = timeout
+        self.max_size = max_size
+        self.username = self.access_token = self.refresh_token = None
+
+    @classmethod
+    def from_env(cls):
+        """Use configured API roots and either a token pair or login credentials."""
+        client = cls(os.getenv("FLAPJACK_HTTP_API", "localhost:8000"),
+                     ws_url=os.getenv("FLAPJACK_WS_API"))
+        if os.getenv("FLAPJACK_ACCESS_TOKEN"):
+            client.log_in_token(os.getenv("FLAPJACK_USERNAME"),
+                                os.environ["FLAPJACK_ACCESS_TOKEN"],
+                                os.getenv("FLAPJACK_REFRESH_TOKEN"))
+        else:
+            client.log_in(os.environ["FLAPJACK_USERNAME"], os.environ["FLAPJACK_PASSWORD"])
+        return client
+
+    def rest(self, method, path, **fields):
+        """Return decoded JSON (None for 204). HTTPError.response holds validation details."""
+        method = method.upper()
+        path = path.strip("/")
+        url = self.http_url_base + "/api/" + (path + "/" if path else "")
+        public = path in ("info", "auth/register", "auth/log_in", "auth/refresh")
+        args = {"params" if method == "GET" else "json": _native(fields)}
+        for attempt in range(2):
+            headers = {}
+            if self.access_token and not public:
+                headers["Authorization"] = "Bearer " + self.access_token
+            response = requests.request(method, url, headers=headers, timeout=self.timeout,
+                                        allow_redirects=False, **args)
+            # Retry only a rejected authentication, never an ambiguous write.
+            if response.status_code == 401 and headers and self.refresh_token and not attempt:
+                self.refresh()
+                continue
+            if response.is_redirect:
+                raise FlapjackError("Use the canonical API root")
+            response.raise_for_status()
+            return None if response.status_code == 204 else response.json()
+
+    def info(self):
+        """Read the advertised API version and roots without forwarding credentials."""
+        return self.rest("GET", "info")
 
     def sign_up(self, username, password, email):
-        try:
-            s = requests.post(
-                self.http_url_base+'/api/auth/sign_up/', 
-                data={
-                    'username':username, 
-                    'password':password,
-                    'email':email
-                }
-            )
-        except:
-            print(f'Sign up failed.')
-        else:
-            if self.handle_response(s):
-                print(f'Successfully signed up as {username}.')
-                self.log_in(username, password)
+        return self.register(username, password, password, email)
 
     def register(self, username, password, password2, email):
-        try:
-            s = requests.post(
-                self.http_url_base+'/api/auth/register/', 
-                data={
-                    'username':username, 
-                    'password':password,
-                    'password2':password2,
-                    'email':email
-                }
-            )
-        except:
-            print(f'Register failed.')
-        else:
-            if self.handle_response(s):
-                self.username = username
-                data = s.json()
-                self.access_token = data['access']
-                self.refresh_token = data['refresh']
+        pair = self.rest("POST", "auth/register", username=username, password=password,
+                         password2=password2, email=email)
+        self.log_in_token(username, pair["access"], pair["refresh"])
 
-    def log_in_token(self, username, access_token, refresh_token):
-        try:
-                self.username = username
-                self.access_token = access_token
-                self.refresh_token = refresh_token
-        except:
-            print(f'Invalid token')
-
-
+    def log_in_token(self, username, access_token, refresh_token=None):
+        self.username = username
+        self.access_token = access_token
+        self.refresh_token = refresh_token
 
     def log_in(self, username, password):
-        try:
-            s = requests.post(
-                self.http_url_base+'/api/auth/log_in/', 
-                data={
-                    'username':username, 
-                    'password':password
-                }
-            )
-        except:
-            print(f'Log in failed.')
-        else:
-            if self.handle_response(s):
-                self.username = username
-                data = s.json()
-                self.access_token = data['access']
-                self.refresh_token = data['refresh']
+        """Accept a username or email and retain the resolved username."""
+        pair = self.rest("POST", "auth/log_in", username=username, password=password)
+        self.log_in_token(pair["username"], pair["access"], pair["refresh"])
+
+    def user_info(self):
+        return self.rest("GET", "auth/user_info")
+
+    def change_password(self, current_password, new_password):
+        pair = self.rest("POST", "auth/change_password", current_password=current_password,
+                         new_password=new_password, new_password2=new_password)
+        self.log_in_token(self.username, pair["access"], pair["refresh"])
+
+    def change_username(self, current_password, username):
+        result = self.rest("POST", "auth/change_username", current_password=current_password,
+                           username=username)
+        self.username = result["username"]
+        return result
+
+    def change_email(self, current_password, email):
+        return self.rest("POST", "auth/change_email", current_password=current_password,
+                         email=email)
+
+    def refresh(self):
+        if not self.refresh_token:
+            raise FlapjackError("A refresh token is required")
+        pair = self.rest("POST", "auth/refresh", refresh=self.refresh_token)
+        self.access_token = pair["access"]
+        self.refresh_token = pair.get("refresh", self.refresh_token)
 
     def log_out(self):
-        if self.username:
-            try:
-                s = requests.post(
-                    self.http_url_base+'/api/auth/log_out/', 
-                    data={
-                        'username':self.username
-                    }
-                )
-            except:
-                pass #print(f'Log out failed for {self.username}.')
-        else:
-            print('No user logged in.')
-
-    def log_in_token(self, username, access_token, refresh_token):
+        """Explicitly blacklist the refresh token and clear local credentials."""
         try:
-                self.username = username
-                self.access_token = access_token
-                self.refresh_token = refresh_token
-        except:
-            print(f'Invalid token')
-                
-    def refresh(self):
-        s = requests.post(
-            self.http_url_base+'/api/auth/refresh/', 
-            data={'refresh': self.refresh_token}
-        )
-        self.access_token = s.json()['access']
+            if self.refresh_token:
+                self.rest("POST", "auth/log_out", refresh=self.refresh_token)
+        finally:
+            self.username = self.access_token = self.refresh_token = None
 
-    def patch(self, model, id, **kwargs):
-        self.refresh()
-        url = self.http_url_base + f'/api/{model}/{id}/'
-        s = requests.patch(
-                url,
-                headers={'Authorization': 'Bearer ' + self.access_token},
-                data=kwargs
-            )
-        if s:
-            return pd.DataFrame([s.json()])
-        else:
-            print(f'Problem modifying {model}:')
-            print(s.text)
-            return False
-
-    def create(self, model, confirm=True, overwrite=False, **kwargs):
-        if confirm and overwrite:
-            raise ValueError('Cannot confirm and overwrite at the same time.')
-        self.refresh()
-        url = self.http_url_base + f'/api/{model}/'
-        existing = self.get(model, **kwargs)
-
-        if len(existing) and confirm:
-            confirmed = input(f'One or more {model} already exists, type "yes" to replace them:')
-            if confirmed != 'yes':
-                return existing
-            else:
-                for id in existing.id:
-                    self.delete(model, id, confirm=False)
-
-        elif confirm == False:
-            if overwrite:
-                for id in existing.id:
-                        self.delete(model, id, confirm=False)
-                s = requests.post(
-                    url,
-                    headers={'Authorization': 'Bearer ' + self.access_token},
-                    data=kwargs
-                )
-            elif len(existing) and not overwrite:
-                print(f'Returning exististing model, {model}')
-                return existing 
-
-        s = requests.post(
-                url,
-                headers={'Authorization': 'Bearer ' + self.access_token},
-                data=kwargs
-            )
-        if s:
-            return pd.DataFrame([s.json()])
-        else:
-            print(f'Problem creating {model}:')
-            print(s.text)
-            return False
-
-    def delete(self, model, id, confirm=True):
-        if confirm:
-            confirmed = input(f'If you are sure you want to delete {model} with id={id} type "yes"')
-            if confirmed != 'yes':
-                return False
-        self.refresh()
-        url = self.http_url_base + f'/api/{model}/{id}/'
-        s = requests.delete(
-                url,
-                headers={'Authorization': 'Bearer ' + self.access_token}
-            )
-        if s:
-            return True
-        else:
-            print(f'Problem deleting {model} id={id}:')
-            print(s.text)
-            return False
+    def pages(self, model, **filters):
+        """Yield individual records across pages, keeping credentials on the configured host."""
+        if model not in self.models + self.lookups:
+            raise ValueError(f"Unknown collection {model}")
+        offset = filters.pop("offset", 0)
+        while True:
+            page = self.rest("GET", model, offset=offset, **filters)
+            yield from page["results"]
+            if not page["next"] or not page["results"]:
+                break
+            offset += len(page["results"])
 
     def get(self, model, **kwargs):
-        if model not in self.models:
-            print(f'Error: model {model} does not exist')
-            return pd.DataFrame()
-        self.refresh()
-        results = []
-        url = self.http_url_base + f'/api/{model}/'
-        while url:
-            s = requests.get(
-                url,
-                headers={'Authorization': 'Bearer ' + self.access_token},
-                params=kwargs
-            )
-            data = s.json()
-            results.extend(data['results'])
-            url = data['next']
-        df = pd.DataFrame(results)
-        # Convert ids from np.int64 to int
-        df.index = df.index.astype(int)
-        return df
-    
+        """Return all matching records as a DataFrame. limit controls page size."""
+        return pd.DataFrame(list(self.pages(model, **kwargs)))
+
+    @staticmethod
+    def _fields(model, fields):
+        if model not in Flapjack.models:
+            raise ValueError(f"Unknown writable collection {model}")
+        fields = _native(fields)
+        if model == "sample" and "strain" in fields:
+            fields["strain"] = _ids(fields["strain"])
+        return fields
+
+    def patch(self, model, id, **kwargs):
+        data = self.rest("PATCH", f"{model}/{_one(id)}", **self._fields(model, kwargs))
+        return pd.DataFrame([data])
+
+    def insert(self, model, **kwargs):
+        """Create one record without matching existing rows or prompting. Return a dict."""
+        fields = self._fields(model, kwargs)
+        extra = {}
+        if model == "study":
+            fields.setdefault("public", False)
+        if model == "sample":
+            # The POST serializer omits these two fields.
+            extra = {k: fields.pop(k) for k in ("supplements", "sboluri") if k in fields}
+        record = self.rest("POST", model, **fields)
+        if extra:
+            try:
+                record = self.rest("PATCH", f"sample/{record['id']}", **extra)
+            except Exception as exc:
+                raise FlapjackError(f"Sample {record['id']} created but PATCH failed") from exc
+        return record
+
+    def create(self, model, confirm=True, overwrite=False, **kwargs):
+        """DataFrame interface. Reuse exact matches or update one match in place.
+
+        Use insert for unconditional creation. Replacing by deletion would
+        cascade through existing assays, samples and measurements.
+        """
+        if confirm and overwrite:
+            raise ValueError("Cannot confirm and overwrite at the same time")
+        fields = self._fields(model, kwargs)
+        keys = {"assay": ("study", "name"), "sample": ("assay", "row", "col"),
+                "supplement": ("chemical", "concentration")}.get(model, ("name",))
+        if all(k in fields for k in keys):
+            filters = {k: fields[k] for k in keys}
+            if model == "study":
+                filters["is_owner"] = True
+            candidates = self.pages(model, **filters)
+            matches = [row for row in candidates
+                       if overwrite or all(row.get(k) == v for k, v in fields.items())]
+            if matches:
+                if confirm:
+                    overwrite = input(f"Existing {model}. Type yes to update: ") == "yes"
+                if not overwrite:
+                    return pd.DataFrame(matches)
+                if len(matches) != 1:
+                    raise ValueError("Multiple matches. Use patch with an explicit ID.")
+                return self.patch(model, matches[0]["id"], **fields)
+        return pd.DataFrame([self.insert(model, **fields)])
+
+    def delete(self, model, id, confirm=True):
+        self._fields(model, {})
+        id = _one(id)
+        if confirm and input(f"Type yes to delete {model} {id} and its dependants: ") != "yes":
+            return False
+        self.rest("DELETE", f"{model}/{id}")
+        return True
+
+    def leave_study(self, id):
+        return self.rest("POST", f"study/{_one(id)}/leave")
+
     def parse_params(self, **kwargs):
-        # Get search params and convert ids to python int
-        params = {
-            model: [
-                int(id) for id in kwargs.get(model, [])
-            ] for model in self.models
-        }
-        if len(params)==0:
-            # Empty query params
-            print('Empty query, no results to return')
-            return {}
-        
-        # Extract plot parameters
-        plot_options = {
-            key: kwargs[key] for key in kwargs if key in plot_option_keys
-        }
-        # Extract analysis paramters
-        analysis_params = {
-            key: kwargs[key] for key in kwargs if key not in self.models and key not in plot_option_keys
-        }
-        # Convert indices to python int for JSON serialization
-        for key in index_params:
-            if key in analysis_params:
-                param = analysis_params[key]
-                try:
-                    analysis_params[key] = int(analysis_params[key])
-                except:
-                    print(f'Error: must supply a single integer ID value for {key}')
-                    return {}
-                    
-        # Combine into single dict
-        params['plotOptions'] = plot_options
-        params['analysis'] = analysis_params
-        return params
+        """Accept notebook keywords or nested API analysis and plotOptions dictionaries."""
+        params = {k: _ids(kwargs.pop(k)) for k in (*_SELECTORS, "signal") if k in kwargs}
+        if not any(params.get(k) for k in _SELECTORS):
+            raise ValueError("Select a study, assay, sample, vector, medium or strain")
+        options = {**_PLOT, **kwargs.pop("plotOptions", {})}
+        for key in _PLOT:
+            if key in kwargs:
+                options[key] = kwargs.pop(key)
+        analysis = {**(kwargs.pop("analysis", None) or {}), **kwargs}
+        for key in _ID_PARAMS:
+            if key in analysis:
+                analysis[key] = _one(analysis[key])
+        kind = analysis.get("type")
+        if kind == "Heatmap" and (
+            not analysis.get("analyte1") or not analysis.get("analyte2")
+            or analysis["analyte1"] == analysis["analyte2"]
+        ):
+            raise ValueError("Heatmap requires two distinct chemicals")
+        if kind in ("Induction Curve", "Kymograph") and not analysis.get("analyte"):
+            raise ValueError("Provide an analyte chemical ID")
+        if kind in ("Heatmap", "Induction Curve", "Kymograph") and not analysis.get("function"):
+            raise ValueError("A nested analysis requires function")
+        method = analysis.get("function", kind)
+        if method in ("Alpha", "Rho", "Expression Rate (direct)", "Expression Rate (indirect)",
+                      "Expression Rate (inverse)") and not analysis.get("biomass_signal"):
+            raise ValueError("Provide a biomass_signal ID")
+        if method == "Rho":
+            if not analysis.get("ref_signal") or (
+                params.get("signal") and analysis["ref_signal"] not in params["signal"]
+            ):
+                raise ValueError("Include the Rho reference signal in the query")
+        if analysis and not kind:
+            raise ValueError("Analysis parameters require a type")
+        params["plotOptions"] = options
+        params["analysis"] = analysis
+        return _native(params)
 
-    def upload_measurements(self, df, **kwargs):
-        return asyncio.run(self._upload_measurements(df, **kwargs))
-        
-    async def _upload_measurements(self, df, **kwargs):
-        self.refresh()
-        uri = self.ws_url_base + '/ws/registry/measurements?token=' + self.access_token
+    def _socket(self, path):
+        if not self.access_token:
+            raise FlapjackError("Log in before opening a WebSocket")
+        for attempt in range(2):
+            # Never log this URL. Authentication happens during the handshake.
+            url = self.ws_url_base + "/ws/" + path + "?" + urlencode({"token": self.access_token})
+            try:
+                return connect(url, open_timeout=self.timeout, max_size=self.max_size)
+            except InvalidStatus as exc:
+                if attempt or not self.refresh_token or exc.response.status_code not in (401, 403):
+                    raise
+                self.refresh()
 
-        # Get the parameter dict from arguments
-        params = self.parse_params(**kwargs)
-        if len(params)==0:
-            return
+    def _receive(self, ws, *expected):
+        event = json.loads(ws.recv(timeout=self.timeout))
+        if event["type"] == "error":
+            raise FlapjackError(str(event["data"]))
+        if event["type"] not in expected:
+            raise FlapjackError(f"Unexpected WebSocket message: {event['type']}")
+        return event
 
-        # The measurement data to upload
-        data = df.to_json()
-        if len(data) == 0:
-            print('Empty dataframe, upload aborted', flush=True)
-            return
-
-        # Data to send in request
-        payload = {
-            "type": "upload",
-            "parameters": params,
-            "data": data
-        }
-        async with websockets.connect(uri, max_size=int(1e10)) as websocket:
-            await websocket.send(json.dumps(payload))
-            response_json = await websocket.recv()
-            response_data = json.loads(response_json)
-            if response_data['type']=='error':
-                msg = response_data['data']['message']
-                print(f'Error: {msg}')
-            if response_data['type']=='upload':
-                msg = response_data['data']
-                return msg == 'success'
-            else:
-                print('Error: the server returned an invalid response')
-                return False
+    def upload_measurements(self, df, *, sample, signal):
+        """Append a DataFrame or records to exactly one sample and signal."""
+        data = pd.DataFrame(df)
+        if not {"Time", "Measurement"}.issubset(data.columns):
+            raise ValueError("Expected Time and Measurement columns")
+        data = data[["Time", "Measurement"]].astype(float)
+        if data.empty or not np.isfinite(data.to_numpy()).all():
+            raise ValueError("Provide nonempty, finite Time and Measurement columns")
+        params = {"sample": [_one(sample)], "signal": [_one(signal)]}
+        with self._socket("registry/measurements") as ws:
+            ws.send(json.dumps(dict(type="upload", parameters=params,
+                                    data=data.reset_index(drop=True).to_json(double_precision=15))))
+            event = self._receive(ws, "upload")
+            if event["data"] != "success":
+                raise FlapjackError(event.get("error", "Append failed"))
+            return True
 
     def measurements(self, **kwargs):
-        return asyncio.run(self._measurements(**kwargs))
-        
-    async def _measurements(self, **kwargs):
-        self.refresh()
-        uri = self.ws_url_base + '/ws/registry/measurements?token=' + self.access_token
-
-        # Get the parameter dict from arguments
+        """Read a filtered table. Sample and Signal_id are numeric IDs."""
         params = self.parse_params(**kwargs)
-        if len(params)==0:
-            return
-        
-        # Data to send in request
-        payload = {
-            "type":"measurements",
-            "parameters": params
-        }
-        async with websockets.connect(uri, max_size=int(1e10)) as websocket:
-            await websocket.send(json.dumps(payload))
-            response_json = await websocket.recv()
-            response_data = json.loads(response_json)
-            if response_data['type']=='error':
-                msg = response_data['data']['message']
-                print(f'Error: {msg}')
-            if response_data['type']=='measurements':
-                df_json = response_data['data']
-                if df_json:
-                    return pd.read_json(io.StringIO(df_json))
-                else:
+        if params.pop("analysis"):
+            raise ValueError("Use analysis() for calculated results")
+        params.pop("plotOptions")
+        with self._socket("registry/measurements") as ws:
+            ws.send(json.dumps(dict(type="measurements", parameters=params)))
+            return _table(self._receive(ws, "measurements")["data"])
+
+    def iter_analysis(self, **kwargs):
+        """Yield one DataFrame per sample until the server sends finished."""
+        params = self.parse_params(**kwargs)
+        params.pop("plotOptions")
+        if not params["analysis"]:
+            raise ValueError("Provide an analysis type")
+        with self._socket("analysis/analysis") as ws:
+            ws.send(json.dumps(dict(type="analysis", parameters=params)))
+            while True:
+                event = self._receive(ws, "progress_update", "finished")
+                if event["type"] == "finished":
                     return
-            else:
-                print('Error: the server returned an invalid response')
-                return
+                yield _table(event["data"])
 
     def analysis(self, **kwargs):
-        return asyncio.run(self._analysis(**kwargs))
-        
-    async def _analysis(self, **kwargs):
-        self.refresh()
-        uri = self.ws_url_base + '/ws/analysis/analysis?token=' + self.access_token
+        frames = list(self.iter_analysis(**kwargs))
+        return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
 
-        # Get the parameter dict from arguments
+    def plot_json(self, **kwargs):
+        """Return a Plotly figure dictionary, or None for an empty result."""
         params = self.parse_params(**kwargs)
-        if len(params)==0:
-            return
-        
-        # Data to send in request
-        payload = {
-            "type":"analysis",
-            "parameters": params
-        }
-        async with websockets.connect(uri) as websocket:
-            await websocket.send(json.dumps(payload))
-            response_json = await websocket.recv()
-            response_data = json.loads(response_json)
-            if response_data['type']=='error':
-                msg = response_data['data']['message']
-                print(f'Error: {msg}')
-            progress = response_data['progress']
-
-            with tqdm(total=100) as pbar:
-                rows = []
-                progress_prev = 0
-                while response_data['type']=='progress_update':
-                #while progress < 100:
-                    progress = response_data['progress']
-                    rows.append(pd.read_json(io.StringIO(response_data['data'])))
-                    response_json = await websocket.recv()
-                    response_data = json.loads(response_json)
-                    pbar.update(progress-progress_prev)
-                    progress_prev = progress
-                pbar.update(100-progress)
-                pbar.close()
-            result = pd.DataFrame()
-            if len(rows):
-                result = pd.concat(rows, ignore_index=True)
-            print('Returning dataframe')
-            return result
-            '''
-            if response_data['type']=='analysis':
-                df_json = response_data['data']
-                if df_json:
-                    return pd.read_json(df_json)
-                else:
-                    return
-            else:
-                print('Error: the server returned an invalid response')
-                return
-            '''
+        if not params["analysis"]:
+            del params["analysis"]
+        elif params["analysis"]["type"] == "Background Correct":
+            raise ValueError("Background Correct is only available through analysis()")
+        with self._socket("plot/plot") as ws:
+            ws.send(json.dumps(dict(type="plot", parameters=params)))
+            while True:
+                event = self._receive(ws, "progress_update", "plot_data")
+                if event["type"] == "plot_data":
+                    figure = event["data"]["figure"]
+                    return json.loads(figure) if figure else None
 
     def plot(self, **kwargs):
-        return asyncio.run(self._plot(**kwargs))
+        """Return a Plotly Figure, or None when no data matches."""
+        figure = self.plot_json(**kwargs)
+        # Flapjack serializes older Plotly templates containing removed trace
+        # defaults such as heatmapgl. Keep plot_json lossless for other renderers.
+        return from_json(json.dumps(figure), skip_invalid=True) if figure else None
 
-    async def _plot(self, **kwargs): #data_filter, plot_options):
-        self.refresh()
-        uri = self.ws_url_base + '/ws/plot/plot?token=' + self.access_token
+    def upload(self, assay, file, ids):
+        """Import a FluoPi JSON or HTX Synergy/BMG workbook into a new assay.
 
-        # Get the parameter dict from arguments
-        params = self.parse_params(**kwargs)
-        if len(params)==0:
-            return
-        
-        # Data to send in request
-        payload = {
-            "type":"plot",
-            "parameters": params
-        }
-        async with websockets.connect(uri, max_size=int(1e10)) as websocket:
-            await websocket.send(json.dumps(payload))
-            response_json = await websocket.recv()
-            response_data = json.loads(response_json)
-            progress = 0
-            with tqdm(total=100) as pbar:
-                progress_prev = 0
-                while response_data['type']=='progress_update':
-                    progress = response_data['data']['progress']
-                    response_json = await websocket.recv()
-                    response_data = json.loads(response_json)
-                    pbar.update(progress-progress_prev)
-                    progress_prev = progress
-                pbar.update(100-progress)
-                pbar.close()
-            if response_data['type']=='plot_data':
-                fig_json = response_data['data']['figure']
-                if fig_json:
-                    return from_json(fig_json)
-                else:
-                    return
-            else:
-                print('Error: the server returned an invalid response')
-                return
-
-
-
+        file accepts a path or bytes. ids maps category to label to ID, or
+        is a callable receiving the requested labels and returning such a map.
+        """
+        data = file if isinstance(file, bytes) else Path(file).read_bytes()
+        if not {"study", "name", "description", "temperature", "machine"}.issubset(assay):
+            raise ValueError("Provide study, name, description, temperature and machine")
+        assay = dict(assay, study=_one(assay["study"]))
+        if not data:
+            raise ValueError("File is empty")
+        if assay.get("machine") not in ("FluoPi", "HTX Synergy", "BMG"):
+            raise ValueError("Expected FluoPi, HTX Synergy or BMG")
+        with self._socket("registry/upload") as ws:
+            ws.send(json.dumps(dict(type="init_upload", data=_native(assay))))
+            assay_id = self._receive(ws, "ready_for_file")["data"]["assay_id"]
+            try:
+                ws.send(data)
+                names = self._receive(ws, "input_requests")["data"]
+                mapping = ids(names) if callable(ids) else ids
+                ordered = {k: [_one(mapping[k][name]) for name in labels]
+                           for k, labels in names.items()}
+                ws.send(json.dumps(dict(type="metadata", data=ordered)))
+                while True:
+                    if self._receive(ws, "progress", "creation_done")["type"] == "creation_done":
+                        return assay_id
+            except Exception as exc:
+                raise UploadError(assay_id, str(exc)) from exc
