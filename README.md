@@ -29,6 +29,53 @@ for study in api.pages("study"):
 For public reads use `Flapjack("localhost:8000").get("study")`. Login is
 required for sockets. Use `api.log_out()` to revoke a refresh token explicitly.
 
+## Local sessions for agents on macOS
+
+Run these commands from the pyFlapjack checkout. Use a dedicated Flapjack
+account with only the studies the agent needs shared to it. The agent
+inherits the account's permissions, including any permission to write.
+A prompt asking an agent to stick to reads is not an access control.
+
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install -e '.[session]'
+.venv/bin/pyflapjack login --remember
+.venv/bin/pyflapjack status
+```
+
+Enter credentials in Terminal. Only tokens and the username go into macOS
+Keychain. Omit `--remember` to store only the short-lived access token.
+With `--remember`, the client can renew access until the refresh token expires.
+The local defaults are five minutes and one day respectively. To change
+accounts or sign in again, run `.venv/bin/pyflapjack logout` first. Logout
+clears the Keychain item and attempts to revoke the saved refresh token.
+Already issued access tokens remain valid until expiry.
+
+Give a trusted local coding agent the path to the checkout's `.venv/bin/python`
+and this starting instruction.
+
+> Use pyFlapjack with Flapjack.from_session() to access my local data.
+> List the study IDs and names first. Ask before uploading, editing, deleting
+> or sharing data. Keep data local. Never print credentials, sockets or raw
+> request headers. If authentication fails, ask me to sign in in Terminal.
+
+The agent must run as the same macOS user with access to Keychain and
+loopback. A hosted agent cannot reach this session directly. The saved
+session always uses 127.0.0.1 port 8000, ignoring environment overrides.
+For remote servers or other operating systems use `Flapjack.from_env()`.
+
+```python
+from flapjack import Flapjack
+
+api = Flapjack.from_session()
+for study in api.pages("study"):
+    print(study["id"], study["name"])
+```
+
+Use the same client for the analysis, plotting and upload examples below
+and in the usage guide. Do not pass the agent your password or paste tokens
+into prompts.
+
 ## Choosing a method
 
 | Task | Method |

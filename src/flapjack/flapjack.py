@@ -101,6 +101,12 @@ class Flapjack:
         self.username = self.access_token = self.refresh_token = None
 
     @classmethod
+    def from_session(cls):
+        """Read the local macOS Keychain session created by pyflapjack login."""
+        from .session import load
+        return load(cls)
+
+    @classmethod
     def from_env(cls):
         """Use configured API roots and either a token pair or login credentials."""
         client = cls(os.getenv("FLAPJACK_HTTP_API", "localhost:8000"),

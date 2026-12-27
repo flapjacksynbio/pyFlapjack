@@ -136,3 +136,15 @@ instrument import is idempotent.
 Calls block the current thread. Use ``asyncio.to_thread`` in async applications.
 The constructor accepts ``timeout`` in seconds per HTTP request or frame
 (default 120) and ``max_size`` in bytes per received frame (default 64 MiB).
+
+Local agent sessions on macOS
+-----------------------------
+
+Install with ``python -m pip install -e '.[session]'``, then run
+``pyflapjack login`` in Terminal. Add ``--remember`` to also save the refresh
+token in Keychain. Run ``pyflapjack status`` to verify access. Agents running
+as the same user can use ``api = Flapjack.from_session()`` for all examples
+above. This connection always targets 127.0.0.1 on port 8000. It uses the
+account's full permissions, so use a separate account for limited access.
+Run ``pyflapjack logout`` to remove the saved session and request revocation
+of the saved refresh token. Access tokens expire independently.

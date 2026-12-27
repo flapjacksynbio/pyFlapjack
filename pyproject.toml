@@ -34,7 +34,11 @@ dependencies = [
   'kaleido>=0.2.1'
 ]
 
+[project.scripts]
+pyflapjack = "flapjack.session:main"
+
 [project.optional-dependencies]
+session = ["keyring>=24"]
 test = [
   "pytest>=7",
   "pytest-cov"
