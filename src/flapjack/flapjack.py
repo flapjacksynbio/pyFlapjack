@@ -121,6 +121,10 @@ class Flapjack:
 
     def rest(self, method, path, **fields):
         """Return decoded JSON (None for 204). HTTPError.response holds validation details."""
+        response = self._request(method, path, **fields)
+        return None if response.status_code == 204 else response.json()
+
+    def _request(self, method, path, **fields):
         method = method.upper()
         path = path.strip("/")
         url = self.http_url_base + "/api/" + (path + "/" if path else "")
@@ -139,7 +143,7 @@ class Flapjack:
             if response.is_redirect:
                 raise FlapjackError("Use the canonical API root")
             response.raise_for_status()
-            return None if response.status_code == 204 else response.json()
+            return response
 
     def info(self):
         """Read the advertised API version and roots without forwarding credentials."""
@@ -356,6 +360,91 @@ class Flapjack:
             if event["data"] != "success":
                 raise FlapjackError(event.get("error", "Append failed"))
             return True
+
+    def iter_measurements(self, *, batch_size=5000, after=0, **filters):
+        """Yield one DataFrame per page, ordered by measurement_id."""
+        while True:
+            page = self.rest("GET", "bulk_export", limit=batch_size, after=after, **filters)
+            if not page["results"]:
+                return
+            yield pd.DataFrame(page["results"])
+            after = page["next_after"]
+            if after is None:
+                return
+
+    def bulk_export(self, *, filename=None, batch_size=5000, after=0, **filters):
+        """Collect a DataFrame or download a new CSV/JSONL file one page at a time."""
+        if filename is None:
+            pages = list(self.iter_measurements(batch_size=batch_size, after=after, **filters))
+            return pd.concat(pages, ignore_index=True) if pages else pd.DataFrame()
+        path = Path(filename)
+        fmt = path.suffix.lower().lstrip(".")
+        if fmt not in ("csv", "jsonl"):
+            raise ValueError("Use a .csv or .jsonl filename")
+        with path.open("xb") as output:
+            first = True
+            while True:
+                response = self._request("GET", "bulk_export", format=fmt, limit=batch_size,
+                                         after=after, **filters)
+                chunk = response.content
+                if fmt == "csv" and not first:
+                    chunk = chunk.partition(b"\n")[2]
+                output.write(chunk)
+                first = False
+                after = response.headers.get("X-Next-After")
+                if not after:
+                    return path
+
+    def bulk_import(self, assay, data, *, signal=None, construct_column=None, value_column="value",
+                    batch_size=5000, dry_run=False, progress=None):
+        """Import a DataFrame or records. Each batch commits independently.
+
+        Missing row numbers default to 1-based input order. For time series,
+        supply explicit row and col to group readings into the same sample.
+        """
+        if type(batch_size) is not int or not 1 <= batch_size <= 5000:
+            raise ValueError("batch_size must be between 1 and 5000")
+        frame = pd.DataFrame(data).copy()
+        if frame.empty or value_column not in frame:
+            raise ValueError("Provide a nonempty table with a value column")
+        frame["value"] = frame[value_column]
+        if construct_column is not None:
+            frame["vector_name"] = frame[construct_column]
+            frame = frame.drop(columns="vector_id", errors="ignore")
+        if signal is not None:
+            frame["signal_id"] = _one(signal)
+        if "signal_id" not in frame:
+            raise ValueError("Provide signal or a signal_id column")
+        if "row" not in frame:
+            frame["row"] = range(1, len(frame) + 1)
+        if "col" not in frame:
+            frame["col"] = 1
+        if "time" not in frame:
+            frame["time"] = 0
+        if "sample_id" in frame and (frame.groupby(["row", "col"]).sample_id.nunique() > 1).any():
+            raise ValueError("Multiple source samples share coordinates. Import one assay at a time.")
+        if not np.isfinite(frame[["time", "value"]].to_numpy(dtype=float)).all():
+            raise ValueError("Time and value must be finite")
+        if frame.duplicated(["row", "col", "signal_id", "time"]).any():
+            raise ValueError("Duplicate measurement coordinates, signal and time")
+        fields = ["row", "col", "signal_id", "time", "value", "vector_id", "vector_name",
+                  "media_id", "strain_ids", "supplement_ids"]
+        frame = frame[[key for key in fields if key in frame]]
+        for key in ("strain_ids", "supplement_ids"):
+            if key in frame:
+                frame[key] = frame[key].map(lambda x: json.loads(x) if isinstance(x, str) else x)
+        summary = dict(batches=0, measurements_created=0, samples_created=0, vectors_created=0,
+                       dry_run=dry_run)
+        for start in range(0, len(frame), batch_size):
+            part = frame.iloc[start:start + batch_size].astype(object)
+            rows = part.where(part.notna(), None).to_dict("records")
+            result = self.rest("POST", "bulk_import", assay=_one(assay), rows=rows, dry_run=dry_run)
+            for key in ("samples_created", "measurements_created", "vectors_created"):
+                summary[key] += result[key]
+            summary["batches"] += 1
+            if progress is not None:
+                progress(start + len(rows), len(frame))
+        return summary
 
     def measurements(self, **kwargs):
         """Read a filtered table. Sample and Signal_id are numeric IDs."""

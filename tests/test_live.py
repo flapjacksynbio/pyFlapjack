@@ -128,3 +128,57 @@ def test_multisample_analysis_and_reference_channel():
     assert len(frames) == 2
     for frame in frames:
         assert frame.set_index("Signal_id").loc[reporter, "Rho"] == pytest.approx(2)
+
+
+def test_bulk_timeseries(tmp_path):
+    api, _, _ = account()
+    study = api.insert("study", name="Bulk", public=False, description="test")["id"]
+    def make(name):
+        return api.insert("assay", study=study, name=name, machine="test",
+                          temperature=0, description="test")["id"]
+    assay = make("A")
+    signal = api.insert("signal", name="test", description="test")["id"]
+    rows = [dict(row=1, time=i, value=i - 2, vector_name='A, "B"') for i in range(5)]
+    response = api.bulk_import(assay, rows, signal=signal, batch_size=2)
+    assert response["vectors_created"] == response["samples_created"] == 1
+    assert response["measurements_created"] == 5
+    data = api.bulk_export(assay=assay, batch_size=2)
+    assert data.value.tolist() == [-2, -1, 0, 1, 2]
+    assert data.vector_id.nunique() == 1
+    for fmt in ("csv", "jsonl"):
+        path = api.bulk_export(assay=assay, batch_size=2, filename=tmp_path / ("test." + fmt))
+        table = pd.read_csv(path) if fmt == "csv" else pd.read_json(path, lines=True)
+        assert table.vector_name.tolist() == data.vector_name.tolist()
+        assert api.bulk_import(make(fmt), table)["measurements_created"] == 5
+    with pytest.raises(requests.HTTPError):
+        api.bulk_import(assay, data)
+
+
+@pytest.mark.skipif(not os.getenv("FLAPJACK_TEST_MPRA"), reason="Requires the combined MPRA TSV")
+def test_mpra_round_trip(tmp_path):
+    source = pd.read_csv(os.environ["FLAPJACK_TEST_MPRA"], sep="\t", header=None,
+                         usecols=[1, 4], names=["expression", "name"], keep_default_na=False,
+                         float_precision="round_trip", quoting=3)
+    assert len(source) == 119797 and source.name.nunique() == 118413
+    api, _, _ = account()
+    study = api.insert("study", name="MPRA", public=False, description="test")["id"]
+    signal = api.insert("signal", name="MPRA standardized expression", description="test")["id"]
+    strain = api.insert("strain", name=token_hex(8), description="test")["id"]
+    source["strain_ids"] = [[strain]] * len(source)
+    first, second = [api.insert("assay", study=study, name=name, temperature=0,
+                                machine="test", description="test")["id"] for name in ("A", "B")]
+    report = api.bulk_import(first, source, signal=signal, construct_column="name",
+                             value_column="expression")
+    assert report["batches"] == 24
+    result = api.bulk_export(assay=first)
+    assert result.vector_name.tolist() == source.name.tolist()
+    assert result.value.tolist() == source.expression.tolist()
+    assert result.row.tolist() == list(range(1, len(source) + 1))
+    assert result.strain_ids.tolist() == source.strain_ids.tolist()
+    assert result.vector_id.nunique() == len(source)
+    assert api.bulk_import(second, result)["vectors_created"] == 0
+    path = api.bulk_export(assay=second, filename=tmp_path / "round.csv")
+    copy = pd.read_csv(path, keep_default_na=False, float_precision="round_trip")
+    for col in ["value", "vector_name", "vector_id", "signal_id", "row", "col", "time"]:
+        assert result[col].tolist() == copy[col].tolist(), col
+    assert copy.assay_id.eq(second).all() and copy.measurement_id.is_unique

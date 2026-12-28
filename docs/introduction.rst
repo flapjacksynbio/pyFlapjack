@@ -32,6 +32,62 @@ refreshes once on HTTP 401 or handshake 401/403 when a refresh token exists.
 A live connection is never replayed after a failure. Use ``log_out()``
 explicitly to blacklist the refresh token and discard credentials.
 
+Bulk measurement transfers
+---------------------------
+
+Use HTTP for large tables. Both endpoints require authentication. The
+server returns one record per measurement and includes the original sample
+coordinates, signal, vector, medium, strain IDs and supplement IDs.
+Transfer tables between assays on the same server as follows.
+
+.. code-block:: python
+
+   for frame in api.iter_measurements(assay=source_id, batch_size=5000):
+       report = api.bulk_import(assay=destination_id, data=frame)
+       print(report["measurements_created"])
+
+   df = api.bulk_export(assay=destination_id)
+   api.bulk_export(assay=destination_id, filename="copy.csv")
+   api.bulk_export(assay=destination_id, filename="copy.jsonl")
+
+Pass any combination of scalar study, assay, sample, strain, vector and signal
+IDs, plus inclusive time_min and time_max in hours. Pages are ordered by
+measurement_id. Use after with the last processed measurement ID to resume
+a download. File downloads create a new file without overwriting an existing
+one. If interrupted, the file may be incomplete.
+
+For an endpoint dataset, provide a DataFrame or records. Use an owned assay
+and signal. In the absence of coordinates the client assigns consecutive rows
+starting at one, column one, and time zero.
+
+.. code-block:: python
+
+   import pandas as pd
+
+   table = pd.DataFrame({"name": ["A", "B"], "score": [1.3, -0.4]})
+   options = dict(assay=destination_id, signal=signal_id,
+                  construct_column="name", value_column="score")
+   print(api.bulk_import(data=table, dry_run=True, **options))
+   api.bulk_import(data=table, progress=lambda done, total: print(done, total),
+                   **options)
+
+For time series supply row, col, time, value and signal_id. Each sample is
+identified by its coordinates in the destination. Keep metadata consistent
+for repeated coordinates. A vector_name creates a new DNA and vector per new
+sample. A vector_id reuses the referenced vector. Passing construct_column
+explicitly selects name-based creation. Incoming sample and measurement IDs
+are ignored. Remap all reference IDs when transferring between servers.
+Use owned references for new samples. CSV list columns contain JSON arrays.
+When reading CSV, preserve names such as NA and use round-trip float precision.
+
+A request contains at most 5000 measurements. The server commits each request
+separately and rejects duplicate sample, signal and time combinations. Dry
+runs validate each batch against current server state. Predicted sample and
+vector counts may count the same new sample twice across batch boundaries.
+On failure check which batches committed before retrying. Keep explicit
+coordinates when resuming a partial upload. The optional progress callback
+receives the completed and total row counts after each successful batch.
+
 Registry
 --------
 

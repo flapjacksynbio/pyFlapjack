@@ -83,6 +83,7 @@ into prompts.
 | Search and paginate | `get` for a DataFrame, `pages` for individual records |
 | Create, edit, remove | `insert` creates without prompting, `patch`, `delete` |
 | Raw JSON HTTP call | `rest("GET", "study/12")` |
+| Transfer large measurement tables | `bulk_import`, `bulk_export`, `iter_measurements` (up to 5,000 rows per request) |
 | Query or append observations | `measurements`, `upload_measurements` |
 | Import a FluoPi, BMG or HTX Synergy file | `upload` |
 | Run an analysis | `analysis` or `iter_analysis` for one sample at a time |
@@ -106,6 +107,13 @@ python -m pytest
 # Only with a disposable local database. Creates users and persisted records.
 FLAPJACK_TEST_API=http://localhost:8000/api/ python -m pytest
 ```
+
+For the full round-trip regression, set `FLAPJACK_TEST_API` to a disposable
+local server and `FLAPJACK_TEST_MPRA` to the path of the original
+[combined MPRA file](https://github.com/KosuriLab/ecoli_promoter_mpra/blob/484abdb6ba2d398501009ee6eb25ca7f190d3b4c/processed_data/combined/tss_scramble_peak_expression_model_format.txt).
+Run `python -m pytest tests/test_live.py -k mpra`. This writes two assays
+of 119,797 measurements each. See the [bulk transfer guide](docs/introduction.rst)
+for column mapping, validation and recovery.
 
 ## Reference this paper
 
