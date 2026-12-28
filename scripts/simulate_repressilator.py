@@ -1,6 +1,7 @@
 import numpy as np
 import flapjack
 from flapjack import Flapjack
+from flapjack._simulation import new_assay
 import sys
 
 alpha1,alpha2,alpha3 = 1e2,1e2,1e2
@@ -33,64 +34,40 @@ def main(argv):
 
     fj = Flapjack.from_env()
 
-    # Create a new study or re-use existing study
-    study_name = 'Repressilator simulation'
-    study = fj.get('study', name=study_name, is_owner=True)
-    if len(study)==0:
-        study = fj.create('study', 
-                            name=study_name, public=False,
-                            description='Simulation of repressilator'
-                            )
+    assay_id = new_assay(fj, 'Repressilator simulation',
+                         'Simulation of repressilator',
+                         assay_name, assay_description)
+    if assay_id is None:
+        return
 
-    # Add a new assay
-    assay = fj.create('assay', 
-                        name=assay_name,
-                        description=assay_description,
-                        machine='Simulator',
-                        temperature=37,
-                        study=study.id[0]
-                        )
-
-    # Get or create a media and strain
-    media = fj.get('media', name='Simulated media')
-    if len(media)==0:
-        media = fj.create('media', name='Simulated media', description='Gompertz growth model')
-    strain = fj.get('strain', name='Simulated strain')
-    if len(strain)==0:
-        strain = fj.create('strain', name='Simulated strain', description='Gompertz growth model')
+    # Reuse matching metadata without asking to modify existing records.
+    media = fj.create('media', confirm=False, name='Simulated media',
+                      description='Gompertz growth model')
+    strain = fj.create('strain', confirm=False, name='Simulated strain',
+                       description='Gompertz growth model')
 
     # Get or create the DNA and vector
-    dna = fj.get('dna', name='pREP1')
-    if len(dna)==0:
-        dna = fj.create('dna', name='pREP1')
-    vector = fj.get('vector', name='pREP1')
-    if len(vector)==0:
-        vector = fj.create('vector', name='pREP1', dnas=[dna.id[0]])
+    dna = fj.create('dna', confirm=False, name='pREP1')
+    vector = fj.create('vector', confirm=False, name='pREP1', dnas=[dna.id[0]])
 
     # Get or create the signals
-    signal1 = fj.get('signal', name='SFP1')
-    if len(signal1)==0:
-        signal1 = fj.create('signal', name='SFP1', color='red', description='Simulated fluorescent protein')
-    signal2 = fj.get('signal', name='SFP2')
-    if len(signal2)==0:
-        signal2 = fj.create('signal', name='SFP2', color='green', description='Simulated fluorescent protein')
-    signal3 = fj.get('signal', name='SFP3')
-    if len(signal3)==0:
-        signal3 = fj.create('signal', name='SFP3', color='blue', description='Simulated fluorescent protein')
-    od = fj.get('signal', name='SOD')
-    if len(od)==0:
-        od = fj.create('signal', name='SOD', color='black', description='Simulated OD')
+    signal1 = fj.create('signal', confirm=False, name='SFP1', color='red',
+                        description='Simulated fluorescent protein')
+    signal2 = fj.create('signal', confirm=False, name='SFP2', color='green',
+                        description='Simulated fluorescent protein')
+    signal3 = fj.create('signal', confirm=False, name='SFP3', color='blue',
+                        description='Simulated fluorescent protein')
+    od = fj.create('signal', confirm=False, name='SOD', color='black', description='Simulated OD')
 
     # Create the samples
     for i in range(5):
         # Create a new sample
-        sample = fj.create('sample',
-                        row=1, col=i,
-                        media=media.id[0],
-                        strain=[strain.id[0]],
-                        vector=vector.id[0],
-                        assay=assay.id[0],
-                        )
+        sample = fj.insert('sample',
+                           row=1, col=i,
+                           media=media.id[0],
+                           strain=[strain.id[0]],
+                           vector=vector.id[0],
+                           assay=assay_id)
         # Create the measurements for this sample
         dt = 24/100
         p = [0, 5, 0]
@@ -105,7 +82,7 @@ def main(argv):
             p = step(p, growth_rate, dt)
         for channel, values in zip([signal1, signal2, signal3, od], series):
             fj.upload_measurements({"Time": np.arange(100) * dt, "Measurement": values},
-                                   sample=sample.id[0], signal=channel.id[0])
+                                   sample=sample['id'], signal=channel.id[0])
 
 if __name__=='__main__':
     main(sys.argv)

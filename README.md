@@ -43,8 +43,21 @@ required for sockets. Use `api.log_out()` to revoke a refresh token explicitly.
 
 See the [usage guide](docs/introduction.rst) for complete calling conventions,
 error handling and upload mappings. The [server API guide and machine-readable contracts](https://github.com/flapjacksynbio/flapjack/tree/HEAD/docs/api)
-describe requests and available analyses. The simulation scripts read the
-same environment variables and write to the configured server.
+describe requests and available analyses.
+
+## Simulation runs
+
+The inducer, heatmap and repressilator scripts read the same environment
+variables and write to the configured server. Give each run a fresh assay
+name, for example `python scripts/simulate_inducer.py run-1 "First run"`.
+
+If your simulation study already contains that assay name, press Enter to
+cancel before any registry or measurement writes. Type `yes` and supply an
+unused name to run in a separate assay. The scripts reuse matching metadata
+but never append to an existing assay. If a run fails partway through,
+inspect its assay and samples before starting another run.
+
+## Notebook compatibility
 
 Existing notebook calls still accept flat options and pandas IDs. Errors now
 raise exceptions. Explicit overwrite updates a single record in place to
