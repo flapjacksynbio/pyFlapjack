@@ -35,6 +35,29 @@ def test_pagination_no_forwarding(monkeypatch):
     assert call.kwargs["params"] == {"limit": 1, "offset": 1, "search": "x"}
 
 
+def test_secure_prefixed_requests(monkeypatch):
+    request = Mock(return_value=Mock(is_redirect=True))
+    connect = MagicMock()
+    connect.return_value.__enter__.return_value.recv.return_value = json.dumps(
+        {"type": "measurements", "data": "{}"})
+    monkeypatch.setattr(requests, "request", request)
+    monkeypatch.setattr("flapjack.flapjack.connect", connect)
+    api = Flapjack("https://example.org/lab/api/")
+    with pytest.raises(FlapjackError, match="Log in"):
+        api.measurements(sample=1)
+    connect.assert_not_called()
+    api.log_in_token("user", "access")
+    with pytest.raises(FlapjackError, match="canonical"):
+        api.get("study")
+    request.assert_called_once()
+    assert request.call_args.args == ("GET", "https://example.org/lab/api/study/")
+    assert request.call_args.kwargs["allow_redirects"] is False
+    assert api.measurements(sample=1).empty
+    connect.assert_called_once()
+    assert connect.call_args.args[0].partition("?")[0] == (
+        "wss://example.org/lab/ws/registry/measurements")
+
+
 def test_update_does_not_delete_or_post_twice():
     api = Flapjack()
     api.rest = Mock(side_effect=[{"results": [{"id": 1, "name": "Demo"}], "next": None},
