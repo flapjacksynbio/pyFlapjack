@@ -68,6 +68,17 @@ def _one(value):
     return ids[0]
 
 
+def _match_value(key, value):
+    """Compare registry fields as stored by the server, without changing writes."""
+    if key in ("strain", "supplements", "dnas", "shared_with") and isinstance(value, list):
+        return set(value)
+    if isinstance(value, str) and key in ("name", "description", "machine", "doi", "sboluri", "color"):
+        value = value.strip()
+        if key == "color":
+            value = value.lower()
+    return value
+
+
 def _base(url, schemes, suffix):
     url = url.rstrip("/")
     parts = urlsplit(url)
@@ -248,16 +259,20 @@ class Flapjack:
         keys = {"assay": ("study", "name"), "sample": ("assay", "row", "col"),
                 "supplement": ("chemical", "concentration")}.get(model, ("name",))
         if all(k in fields for k in keys):
-            filters = {k: fields[k] for k in keys}
+            expected = {k: _match_value(k, v) for k, v in fields.items()}
+            filters = {k: expected[k] for k in keys}
             if model == "study":
                 filters["is_owner"] = True
             candidates = self.pages(model, **filters)
-            matches = [row for row in candidates
-                       if overwrite or all(row.get(k) == v for k, v in fields.items())]
+            matches = [row for row in candidates if overwrite or all(
+                k in row and _match_value(k, row[k]) == v for k, v in expected.items()
+            )]
             if matches:
                 if confirm:
                     overwrite = input(f"Existing {model}. Type yes to update: ") == "yes"
                 if not overwrite:
+                    ids = ", ".join(str(row["id"]) for row in matches)
+                    print(f"Returning existing {model} (IDs: {ids})")
                     return pd.DataFrame(matches)
                 if len(matches) != 1:
                     raise ValueError("Multiple matches. Use patch with an explicit ID.")

@@ -56,9 +56,14 @@ The client applies supplements and sboluri in a second request because
 the creation endpoint excludes those fields. Inspect the returned sample
 ID in the error message if that update fails.
 
-The notebook method ``create`` returns a DataFrame. With ``confirm=False``
-it reuses exact matches for named resources, wells and supplements.
-Measurement calls append. Explicit ``overwrite=True, confirm=False``
+The notebook method ``create`` returns a DataFrame. With ``confirm=False,
+overwrite=False`` it creates a missing record or prints the existing IDs
+and reuses matching rows. It compares all supplied fields, trimming text,
+comparing signal colors in lowercase and treating relationship lists as
+sets. For example, ``RED`` and ``red`` match, while two signals with different
+descriptions remain distinct. Measurement calls append. The lookup and
+insert are separate requests, so serialize concurrent writers.
+Explicit ``overwrite=True, confirm=False``
 updates a unique match in place. Matching uses name, study and assay name,
 assay and well coordinates, or chemical and concentration as applicable.
 Use ``patch(model, id, **changes)`` to target a known record.

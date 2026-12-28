@@ -128,3 +128,30 @@ def test_multisample_analysis_and_reference_channel():
     assert len(frames) == 2
     for frame in frames:
         assert frame.set_index("Signal_id").loc[reporter, "Rho"] == pytest.approx(2)
+
+
+def test_create_normalized_signal_and_overwrite(monkeypatch, capsys):
+    api, _, _ = account()
+    writes = []
+    rest = api.rest
+
+    def track(method, path, **fields):
+        if method != "GET":
+            writes.append((method, path))
+        return rest(method, path, **fields)
+
+    monkeypatch.setattr(api, "rest", track)
+    fields = dict(name=token_hex(8), description="reporter", confirm=False)
+    ids = [api.create("signal", color=color, **fields).id.item()
+           for color in ("RED", "red", "RED")]
+    assert ids == [ids[0]] * 3 and writes == [("POST", "signal")]
+    assert capsys.readouterr().out.lower().count("existing signal") == 2
+    assert api.get("signal", name=fields["name"]).color.tolist() == ["red"]
+    updated = api.create("signal", color="blue", overwrite=True, **fields)
+    assert updated.id.tolist() == [ids[0]] and updated.color.tolist() == ["blue"]
+    assert writes[1:] == [("PATCH", f"signal/{ids[0]}")]
+    other = api.create("signal", color="blue", **dict(fields, description="distinct"))
+    assert other.id.item() != ids[0]
+    with pytest.raises(ValueError, match="Multiple matches"):
+        api.create("signal", color="red", overwrite=True, **fields)
+    assert writes[2:] == [("POST", "signal")]

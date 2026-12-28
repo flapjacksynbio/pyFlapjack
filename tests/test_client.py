@@ -107,3 +107,75 @@ def test_unexpected_frame():
     api, _ = socket_client({"type": "unknown"})
     with pytest.raises(FlapjackError, match="Unexpected"):
         api.plot(study=1)
+
+
+def test_reuse_notifies_without_changing_dataframe(capsys):
+    api = Flapjack()
+    row = {"id": 7, "name": "Demo", "description": "test", "public": False}
+    api.rest = Mock(side_effect=[{"results": [], "next": None}, row,
+                                 {"results": [row], "next": None}])
+    fields = dict(name="Demo", description="test", confirm=False, overwrite=False)
+    created = api.create("study", **fields)
+    assert not capsys.readouterr().out
+    existing = api.create("study", **fields)
+    pd.testing.assert_frame_equal(created, existing)
+    assert [call.args[0] for call in api.rest.call_args_list] == ["GET", "POST", "GET"]
+    assert api.rest.call_args.kwargs["is_owner"] is True
+    notice = capsys.readouterr().out.lower()
+    assert "existing study" in notice and "7" in notice
+
+
+def test_reuse_compares_normalized_signal_fields():
+    api = Flapjack()
+    rows = []
+
+    def rest(method, model, **fields):
+        assert model == "signal"
+        if method == "GET":
+            return {"results": [r for r in rows if r["name"] == fields["name"]], "next": None}
+        assert method == "POST"
+        # Mirror the server's text trimming and SignalSerializer.validate_color.
+        row = {key: value.strip() for key, value in fields.items()}
+        row.update(id=len(rows) + 1, color=row["color"].lower())
+        rows.append(row)
+        return row
+
+    api.rest = rest
+
+    def create(color, description="Reporter", name="GFP"):
+        result = api.create("signal", name=name, color=color, description=description,
+                            confirm=False, overwrite=False)
+        return result.id.tolist()
+
+    assert [create(c) for c in ("RED", "red", "RED")] == [[1], [1], [1]]
+    assert create(" RED ", " Reporter ", " GFP ") == [1]
+    assert len(rows) == 1
+    assert create("blue") == [2]
+    assert create("RED", "reporter") == [3]
+    assert create("RED") == [1]
+
+
+@pytest.mark.parametrize("model,fields", [
+    ("sample", dict(assay=5, row=0, col=1, strain=[2, 1], supplements=[4, 3])),
+    ("vector", dict(name="V", dnas=[1, 2])),
+    ("study", dict(name="Demo", shared_with=["a@example.org", "b@example.org"])),
+])
+def test_reuse_ignores_relationship_order(model, fields):
+    row = {k: v[::-1] if isinstance(v, list) else v for k, v in fields.items()}
+    api = Flapjack()
+    api.rest = Mock(side_effect=[{"results": [dict(row, id=1)], "next": None},
+                                 dict(row, id=2), dict(row, id=2)])
+    result = api.create(model, confirm=False, overwrite=False, **fields)
+    assert [call.args[0] for call in api.rest.call_args_list] == ["GET"]
+    assert result.id.tolist() == [1]
+
+
+def test_ambiguous_overwrite_refused_across_pages():
+    api = Flapjack()
+    api.rest = Mock(side_effect=[
+        {"results": [{"id": 1, "name": "Demo"}], "next": "another page"},
+        {"results": [{"id": 2, "name": "Demo"}], "next": None},
+    ])
+    with pytest.raises(ValueError, match="Multiple matches"):
+        api.create("study", name="Demo", description="new", overwrite=True, confirm=False)
+    assert [call.args[0] for call in api.rest.call_args_list] == ["GET", "GET"]
