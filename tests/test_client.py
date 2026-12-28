@@ -6,6 +6,7 @@ import pandas as pd
 import pytest
 import requests
 
+import flapjack
 from flapjack import Flapjack, FlapjackError
 
 
@@ -179,3 +180,33 @@ def test_ambiguous_overwrite_refused_across_pages():
     with pytest.raises(ValueError, match="Multiple matches"):
         api.create("study", name="Demo", description="new", overwrite=True, confirm=False)
     assert [call.args[0] for call in api.rest.call_args_list] == ["GET", "GET"]
+
+
+def test_interrupted_sample_update_preserves_id_and_patch():
+    api = Flapjack()
+    fields = dict(assay=2, row=0, col=1, strain=[5])
+    extra = dict(supplements=[8], sboluri="https://example.org/design")
+    api.rest = Mock(side_effect=[{"results": [], "next": None}, dict(fields, id=9),
+                                 requests.Timeout("interrupted")])
+    with pytest.raises(FlapjackError, match="Sample 9") as raised:
+        api.create("sample", confirm=False, **fields, **extra)
+    assert [call.args[0] for call in api.rest.call_args_list] == ["GET", "POST", "PATCH"]
+    assert isinstance(raised.value.__cause__, requests.Timeout)
+    assert raised.value.sample_id == 9
+    assert raised.value.pending == extra
+    assert isinstance(raised.value, flapjack.SampleUpdateError)
+    api.rest.side_effect = [dict(fields, id=9, **extra)]
+    result = api.patch("sample", raised.value.sample_id, **raised.value.pending)
+    api.rest.assert_called_with("PATCH", "sample/9", **extra)
+    assert result.id.tolist() == [9]
+
+
+def test_retry_refuses_duplicate_sample_at_occupied_well():
+    api = Flapjack()
+    fields = dict(assay=2, row=0, col=1, strain=[5])
+    existing = dict(fields, id=9, supplements=[])
+    api.rest = Mock(side_effect=[{"results": [existing], "next": None},
+                                 dict(fields, id=10), dict(fields, id=10, supplements=[8])])
+    with pytest.raises(FlapjackError, match="9"):
+        api.create("sample", confirm=False, **fields, supplements=[8])
+    assert [call.args[0] for call in api.rest.call_args_list] == ["GET"]

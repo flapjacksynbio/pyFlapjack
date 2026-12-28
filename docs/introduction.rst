@@ -53,8 +53,7 @@ Use ``insert(model, **fields)`` to create a new row unconditionally. It returns
 a dictionary. Explicitly set ``public=True`` to publish a study. For sample
 creation pass strain IDs as a list. A scalar becomes a one-member list.
 The client applies supplements and sboluri in a second request because
-the creation endpoint excludes those fields. Inspect the returned sample
-ID in the error message if that update fails.
+the creation endpoint excludes those fields.
 
 The notebook method ``create`` returns a DataFrame. With ``confirm=False,
 overwrite=False`` it creates a missing record or prints the existing IDs
@@ -73,6 +72,42 @@ For sharing use ``get("user", identifier=email)``, check the exact match
 and PATCH the full ``shared_with`` email list. A collaborator can call
 ``leave_study(study_id)``. Account methods include ``register``, ``refresh``,
 ``change_email``, ``change_username`` and ``change_password``.
+
+Recover a sample after an interrupted update
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+If the sample POST succeeds but the subsequent PATCH fails, both
+``insert`` and ``create`` raise ``SampleUpdateError``. The sample already
+exists. Save its ID and inspect the server state before making another
+write. A lost response can mean the update already took effect.
+
+.. code-block:: python
+
+   from flapjack import SampleUpdateError
+
+   try:
+       sample = api.create("sample", confirm=False, assay=assay_id,
+                           row=1, col=1, strain=[strain_id],
+                           supplements=[supplement_id])
+   except SampleUpdateError as error:
+       sample_id, pending = error.sample_id, error.pending
+       cause = error.__cause__
+       current = api.rest("GET", f"sample/{sample_id}")
+       print(current, pending)
+
+Verify the assay, well and strain and resolve the original error in
+``cause``. If the requested fields
+are present, no write is needed. If missing, check the intended values
+before explicitly completing that sample. A supplements list replaces
+the entire set. Resolve conflicting edits first.
+
+.. code-block:: python
+
+   sample = api.patch("sample", sample_id, **pending)
+
+Never repeat ``insert`` to recover. It always creates a new row.
+Without overwrite, ``create`` refuses to insert a sample when the well is
+occupied and none of its samples match the supplied metadata.
 
 Measurements and analysis
 -------------------------

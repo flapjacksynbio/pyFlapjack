@@ -155,3 +155,44 @@ def test_create_normalized_signal_and_overwrite(monkeypatch, capsys):
     with pytest.raises(ValueError, match="Multiple matches"):
         api.create("signal", color="red", overwrite=True, **fields)
     assert writes[2:] == [("POST", "signal")]
+
+
+def test_interrupted_sample_recovery(monkeypatch):
+    api, _, _ = account()
+    study = api.insert("study", name="Recovery", description="test")["id"]
+    assay = api.insert("assay", study=study, name="A", machine="reader",
+                       temperature=30, description="test")["id"]
+    strain = api.insert("strain", name=token_hex(8), description="test")["id"]
+    chemical = api.insert("chemical", name="B", description="test")["id"]
+    supplement = api.insert("supplement", chemical=chemical, concentration=0.001,
+                            name="B 1mM")["id"]
+    well = dict(assay=assay, row=1, col=1)
+    extra = dict(supplements=[supplement], sboluri="https://example.org/design")
+    writes = []
+    rest = api.rest
+
+    def interrupt_first_patch(method, path, **fields):
+        if method != "GET":
+            writes.append((method, path))
+            if method == "PATCH" and len(writes) == 2:
+                raise requests.Timeout("interrupted before dispatch")
+        return rest(method, path, **fields)
+
+    monkeypatch.setattr(api, "rest", interrupt_first_patch)
+    with pytest.raises(FlapjackError) as raised:
+        api.create("sample", confirm=False, strain=strain, **well, **extra)
+    sample_id = raised.value.sample_id
+    target = f"sample/{sample_id}"
+    row = api.rest("GET", target)
+    assert all(row[k] == v for k, v in well.items())
+    assert row["strain"] == [strain] and not row["supplements"] and not row["sboluri"]
+    with pytest.raises(FlapjackError):
+        api.create("sample", confirm=False, strain=strain, **well, **extra)
+    assert writes == [("POST", "sample"), ("PATCH", target)]
+    api.patch("sample", sample_id, **raised.value.pending)
+    samples = api.get("sample", **well)
+    assert samples.id.tolist() == [sample_id]
+    assert samples.strain.item() == [strain]
+    assert all(samples[k].item() == v for k, v in extra.items())
+    assert api.create("sample", confirm=False, strain=strain, **well, **extra).id.item() == sample_id
+    assert writes == [("POST", "sample"), ("PATCH", target), ("PATCH", target)]

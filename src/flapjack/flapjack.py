@@ -12,7 +12,7 @@ from plotly.io import from_json
 from websockets.exceptions import InvalidStatus
 from websockets.sync.client import connect
 
-__all__ = ["Flapjack", "FlapjackError", "UploadError"]
+__all__ = ["Flapjack", "FlapjackError", "SampleUpdateError", "UploadError"]
 
 _SELECTORS = ("study", "assay", "sample", "vector", "media", "strain")
 _ID_PARAMS = ("biomass_signal", "ref_signal", "analyte", "analyte1", "analyte2")
@@ -21,6 +21,16 @@ _PLOT = dict(normalize="None", subplots="Signal", markers="Plasmid", plot="Mean 
 
 class FlapjackError(RuntimeError):
     """The server rejected an operation or returned an unexpected response."""
+
+
+class SampleUpdateError(FlapjackError):
+    """POST succeeded. Check sample_id before applying pending fields by PATCH."""
+
+    def __init__(self, sample_id, pending):
+        self.sample_id = sample_id
+        self.pending = pending
+        super().__init__(f"Sample {sample_id} created but PATCH failed. "
+                         "Inspect this ID before applying pending fields. Do not create again.")
 
 
 class UploadError(FlapjackError):
@@ -244,7 +254,7 @@ class Flapjack:
             try:
                 record = self.rest("PATCH", f"sample/{record['id']}", **extra)
             except Exception as exc:
-                raise FlapjackError(f"Sample {record['id']} created but PATCH failed") from exc
+                raise SampleUpdateError(record["id"], extra) from exc
         return record
 
     def create(self, model, confirm=True, overwrite=False, **kwargs):
@@ -263,10 +273,15 @@ class Flapjack:
             filters = {k: expected[k] for k in keys}
             if model == "study":
                 filters["is_owner"] = True
-            candidates = self.pages(model, **filters)
+            candidates = list(self.pages(model, **filters))
             matches = [row for row in candidates if overwrite or all(
                 k in row and _match_value(k, row[k]) == v for k, v in expected.items()
             )]
+            if model == "sample" and candidates and not matches:
+                # A previous POST may have succeeded without the follow-up PATCH.
+                ids = ", ".join(str(row["id"]) for row in candidates)
+                raise FlapjackError(f"Well occupied by sample IDs {ids} with different metadata. "
+                                    "Inspect the samples and patch the intended ID.")
             if matches:
                 if confirm:
                     overwrite = input(f"Existing {model}. Type yes to update: ") == "yes"
