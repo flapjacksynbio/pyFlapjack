@@ -57,6 +57,15 @@ unused name to run in a separate assay. The scripts reuse matching metadata
 but never append to an existing assay. If a run fails partway through,
 inspect its assay and samples before starting another run.
 
+The scripts and `Simulator.create_meta_objects` look for a visible strain
+named `Simulated strain` with description `Gompertz growth model`. They
+reuse a single exact match or create a strain if none matches. This changes
+`Simulator`'s earlier name-only lookup. A different description now leaves
+that strain unused. If several records match both fields, the scripts
+print the IDs and stop, and `Simulator` raises `FlapjackError`. No study,
+assay or other record is written in that case. Inspect the IDs before retrying.
+Run simulations sequentially because lookup and creation are separate requests.
+
 ## Notebook compatibility
 
 Existing notebook calls still accept flat options and pandas IDs. Errors now

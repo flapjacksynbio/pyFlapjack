@@ -1,8 +1,25 @@
 """Simulation scripts only write observations to fresh assays."""
 
+from .flapjack import FlapjackError
 
-def new_assay(fj, study_name, study_description, name, description):
-    """Choose a fresh destination before creating any records. Return its ID or None."""
+
+class _AmbiguousStrain(FlapjackError):
+    """Multiple visible strains match the simulation metadata."""
+
+
+def simulation_strain(fj):
+    """Reuse an exact match across all pages, or create the missing strain."""
+    strains = fj.create("strain", confirm=False, name="Simulated strain",
+                        description="Gompertz growth model")
+    if len(strains) > 1:
+        ids = ", ".join(map(str, strains.id))
+        raise _AmbiguousStrain(f"Multiple exact matches for 'Simulated strain' (IDs: {ids}). "
+                               "Check these records and resolve the ambiguity before retrying.")
+    return strains
+
+
+def prepare_run(fj, study_name, study_description, name, description):
+    """Return fresh assay and resolved strain IDs, or None on cancellation."""
     name = name.strip()
     if not name:
         print("An assay name is required.")
@@ -12,10 +29,7 @@ def new_assay(fj, study_name, study_description, name, description):
     if len(studies) > 1:
         print(f"Multiple owned studies named {study_name!r}. Resolve the ambiguity first.")
         return None
-    if studies.empty:
-        study_id = fj.insert("study", name=study_name, description=study_description,
-                             public=False)["id"]
-    else:
+    if not studies.empty:
         study_id = studies.id.item()
         if not fj.get("assay", study=study_id, name=name).empty:
             try:
@@ -30,6 +44,16 @@ def new_assay(fj, study_name, study_description, name, description):
                 print("Choose an unused assay name. Nothing was written.")
                 return None
 
+    # Resolve only after all cancellation prompts, before writing the destination.
+    try:
+        strain_id = simulation_strain(fj).id.item()
+    except _AmbiguousStrain as error:
+        print(error)
+        return None
+    if studies.empty:
+        study_id = fj.insert("study", name=study_name, description=study_description,
+                             public=False)["id"]
     # insert cannot return a reused assay, even if another run races the lookup.
-    return fj.insert("assay", study=study_id, name=name, description=description,
-                     machine="Simulator", temperature=37)["id"]
+    assay_id = fj.insert("assay", study=study_id, name=name, description=description,
+                         machine="Simulator", temperature=37)["id"]
+    return assay_id, strain_id

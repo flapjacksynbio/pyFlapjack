@@ -68,6 +68,15 @@ assay and well coordinates, or chemical and concentration as applicable.
 Use ``patch(model, id, **changes)`` to target a known record.
 ``delete(model, id, confirm=False)`` can cascade to dependent records.
 
+Strain names can repeat, even for one owner. A call to
+``create("strain", confirm=False, ...)`` can return several matching rows.
+Check the IDs and pass the intended ID or consortium to the sample.
+The simulation scripts and ``Simulator.create_meta_objects`` require a
+single match for both ``Simulated strain`` and its description
+``Gompertz growth model``. They create a missing match. Multiple exact
+matches stop the run before any writes. The scripts print the IDs and
+``Simulator`` raises ``FlapjackError``.
+
 For sharing use ``get("user", identifier=email)``, check the exact match
 and PATCH the full ``shared_with`` email list. A collaborator can call
 ``leave_study(study_id)``. Account methods include ``register``, ``refresh``,

@@ -1,7 +1,7 @@
 import numpy as np
 import flapjack
 from flapjack import Flapjack
-from flapjack._simulation import new_assay
+from flapjack._simulation import prepare_run
 import sys
 
 alpha1,alpha2,alpha3 = 1e2,1e2,1e2
@@ -34,17 +34,16 @@ def main(argv):
 
     fj = Flapjack.from_env()
 
-    assay_id = new_assay(fj, 'Repressilator simulation',
-                         'Simulation of repressilator',
-                         assay_name, assay_description)
-    if assay_id is None:
+    destination = prepare_run(fj, 'Repressilator simulation',
+                              'Simulation of repressilator',
+                              assay_name, assay_description)
+    if destination is None:
         return
+    assay_id, strain_id = destination
 
     # Reuse matching metadata without asking to modify existing records.
     media = fj.create('media', confirm=False, name='Simulated media',
                       description='Gompertz growth model')
-    strain = fj.create('strain', confirm=False, name='Simulated strain',
-                       description='Gompertz growth model')
 
     # Get or create the DNA and vector
     dna = fj.create('dna', confirm=False, name='pREP1')
@@ -65,7 +64,7 @@ def main(argv):
         sample = fj.insert('sample',
                            row=1, col=i,
                            media=media.id[0],
-                           strain=[strain.id[0]],
+                           strain=[strain_id],
                            vector=vector.id[0],
                            assay=assay_id)
         # Create the measurements for this sample

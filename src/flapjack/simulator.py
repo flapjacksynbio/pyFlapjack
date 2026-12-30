@@ -2,6 +2,8 @@ import numpy as np
 import flapjack
 import pandas as pd
 
+from ._simulation import simulation_strain
+
 colors = ['red', 'green', 'blue']
 
 class Simulator:
@@ -31,6 +33,9 @@ class Simulator:
         self.od_noise = od_noise
 
     def create_meta_objects(self, fj):
+        """Resolve the simulation strain before creating any other records."""
+        self.strain = simulation_strain(fj)
+
         # Create a new study or re-use existing study
         self.study = fj.get('study', name=self.study_name, is_owner=True)
         if len(self.study)==0:
@@ -39,13 +44,10 @@ class Simulator:
                                 description=self.study_description
                                 )
 
-        # Get or create a media and strain
+        # Get or create the medium
         self.media = fj.get('media', name='Simulated media')
         if len(self.media)==0:
             self.media = fj.create('media', name='Simulated media', description='Gompertz growth model')
-        self.strain = fj.get('strain', name='Simulated strain')
-        if len(self.strain)==0:
-            self.strain = fj.create('strain', name='Simulated strain', description='Gompertz growth model')
 
         # Get or create the DNA and vector
         self.dna = fj.get('dna', name=self.dna_name)
@@ -91,7 +93,7 @@ class Simulator:
                 sample = fj.create('sample',
                                 row=j, col=i,
                                 media=self.media.id[0],
-                                strain=[self.strain.id[0]],
+                                strain=[self.strain.id.item()],
                                 vector=self.vector.id[0],
                                 assay=self.assay.id[0],
                                 )

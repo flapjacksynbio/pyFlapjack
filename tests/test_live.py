@@ -8,7 +8,8 @@ import pandas as pd
 import pytest
 import requests
 
-from flapjack import Flapjack, FlapjackError, UploadError
+from flapjack import Flapjack, FlapjackError, Simulator, UploadError
+from flapjack._simulation import prepare_run
 
 URL = os.getenv("FLAPJACK_TEST_API")
 pytestmark = pytest.mark.skipif(not URL, reason="Requires disposable Flapjack API")
@@ -155,6 +156,32 @@ def test_create_normalized_signal_and_overwrite(monkeypatch, capsys):
     with pytest.raises(ValueError, match="Multiple matches"):
         api.create("signal", color="red", overwrite=True, **fields)
     assert writes[2:] == [("POST", "signal")]
+
+
+def test_simulation_refuses_duplicate_visible_strains(monkeypatch, capsys):
+    api, _, _ = account()
+    other, _, _ = account()
+    fields = dict(name="Simulated strain", description="Gompertz growth model")
+    private = other.insert("strain", **fields)["id"]
+    first = api.create("strain", confirm=False, **fields).id.item()
+    assert first != private
+    second = api.insert("strain", **fields)["id"]
+    assert second != first
+    rest = api.rest
+
+    def read_only(method, path, **params):
+        assert method == "GET"
+        if path == "strain":
+            params["limit"] = 1
+        return rest(method, path, **params)
+
+    monkeypatch.setattr(api, "rest", read_only)
+    assert set(api.create("strain", confirm=False, **fields).id) == {first, second}
+    assert prepare_run(api, "Study", "test", "run", "test") is None
+    assert "Multiple exact matches" in capsys.readouterr().out
+    with pytest.raises(FlapjackError, match="Multiple exact matches"):
+        Simulator(study_name="Study").create_meta_objects(api)
+    assert api.get("study", name="Study", is_owner=True).empty
 
 
 def test_interrupted_sample_recovery(monkeypatch):
