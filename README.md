@@ -1,30 +1,86 @@
 # pyFlapjack
 
-pyFlapjack is our Python package that allows you to interface the [Flapjack](http://flapjack.rudge-lab.org) with Pandas and Numpy stack, so that you can easily implement it in your projects.
+Python client for [Flapjack](https://github.com/flapjacksynbio/flapjack). Use
+pandas tables and Plotly figures in notebooks, or native dictionaries in agents.
 
-<img src="https://github.com/RudgeLab/pyFlapjack/blob/stable/images/Flapjack_Dark.svg#gh-light-mode-only" alt="LOICA logo" width="250"/>
-<img src="https://github.com/RudgeLab/pyFlapjack/blob/stable/images/Flapjack_Light.svg#gh-dark-mode-only" alt="LOICA night logo" width="250"/>
+## Get started
 
-![PyPI](https://img.shields.io/pypi/v/pyflapjack)
-[![Documentation Status](https://readthedocs.org/projects/pyflapjack/badge/?version=stable)](https://pyflapjack.readthedocs.io/en/stable/?badge=stable)
-![PyPI - Python Version](https://img.shields.io/pypi/pyversions/pyflapjack)
-![PyPI - License](https://img.shields.io/pypi/l/pyflapjack)
+Install this checkout with Python 3.9 or newer.
 
-### Instalation
+```sh
+python -m pip install -e .
+export FLAPJACK_HTTP_API=http://localhost:8000/api/
+export FLAPJACK_WS_API=ws://localhost:8000/ws/
+```
 
-Installing pyFlapjack is quite simple. Please refer to our Wiki for installation instructions, available here: [Installation](https://github.com/RudgeLab/pyFlapjack/wiki/Installation).
+Set `FLAPJACK_USERNAME` and `FLAPJACK_PASSWORD` through your environment or
+secret store. Alternatively set `FLAPJACK_ACCESS_TOKEN` and optionally
+`FLAPJACK_REFRESH_TOKEN`. Use HTTPS and WSS for remote servers.
 
-### Documentation
+```python
+from flapjack import Flapjack
 
-Please visit our documentation with API reference at Read the Docs [pyflapjack.readthedocs.io](https://pyflapjack.readthedocs.io/)
+api = Flapjack.from_env()
+print(api.info())
+for study in api.pages("study"):
+    print(study["id"], study["name"])
+```
 
-### Tutorials
+For public reads use `Flapjack("localhost:8000").get("study")`. Login is
+required for sockets. Use `api.log_out()` to revoke a refresh token explicitly.
 
-Now that you have pyFlapjack installed you can familiarize yourself with the tool using the [Jupyter notebook tutorials](https://github.com/RudgeLab/pyFlapjack/tree/master/notebooks) designed for this purpose.
+## Choosing a method
 
-## Related repositories
+| Task | Method |
+| --- | --- |
+| Search and paginate | `get` for a DataFrame, `pages` for individual records |
+| Create, edit, remove | `insert` creates without prompting, `patch`, `delete` |
+| Raw JSON HTTP call | `rest("GET", "study/12")` |
+| Query or append observations | `measurements`, `upload_measurements` |
+| Import a FluoPi, BMG or HTX Synergy file | `upload` |
+| Run an analysis | `analysis` or `iter_analysis` for one sample at a time |
+| Render or export | `plot` for a Plotly Figure, `plot_json` for JSON-compatible data |
 
-The repository for Flapjack API is available here: [Flapjack API](https://github.com/RudgeLab/flapjack_api); and the one for the Flapjack Frontend is available here: [Flapjack Frontend](https://github.com/RudgeLab/flapjack_frontend).
+See the [usage guide](docs/introduction.rst) for complete calling conventions,
+error handling and upload mappings. The [server API guide and machine-readable contracts](https://github.com/flapjacksynbio/flapjack/tree/HEAD/docs/api)
+describe requests and available analyses.
+
+## Simulation runs
+
+The inducer, heatmap and repressilator scripts read the same environment
+variables and write to the configured server. Give each run a fresh assay
+name, for example `python scripts/simulate_inducer.py run-1 "First run"`.
+
+If your simulation study already contains that assay name, press Enter to
+cancel before any registry or measurement writes. Type `yes` and supply an
+unused name to run in a separate assay. The scripts reuse matching metadata
+but never append to an existing assay. If a run fails partway through,
+inspect its assay and samples before starting another run.
+
+The scripts and `Simulator.create_meta_objects` look for a visible strain
+named `Simulated strain` with description `Gompertz growth model`. They
+reuse a single exact match or create a strain if none matches. This changes
+`Simulator`'s earlier name-only lookup. A different description now leaves
+that strain unused. If several records match both fields, the scripts
+print the IDs and stop, and `Simulator` raises `FlapjackError`. No study,
+assay or other record is written in that case. Inspect the IDs before retrying.
+Run simulations sequentially because lookup and creation are separate requests.
+
+## Notebook compatibility
+
+Existing notebook calls still accept flat options and pandas IDs. Errors now
+raise exceptions. Explicit overwrite updates a single record in place to
+avoid cascading deletes. Importing the package no longer changes the host
+event loop.
+
+## Tests
+
+```sh
+python -m pip install -e '.[test]'
+python -m pytest
+# Only with a disposable local database. Creates users and persisted records.
+FLAPJACK_TEST_API=http://localhost:8000/api/ python -m pytest
+```
 
 ## Reference this paper
 

@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=61.0"]
+requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -8,7 +8,7 @@ version = "1.1.0"
 description = "Python package that interfaces the Flapjack API"
 readme = "README.md"
 requires-python = ">=3.9"
-license = {file = "LICENSE"}
+license = "MIT"
 keywords = ["flapjack", "data", "experimental", "analysis", "synthetic biology"]
 authors = [
   { name="Timothy Rudge", email="tim.rudge@ncl.ac.uk" },
@@ -19,7 +19,6 @@ maintainers = [
 ]
 classifiers = [
     "Programming Language :: Python :: 3",
-    "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
 ]
 
@@ -30,19 +29,17 @@ dependencies = [
   'requests>=2.25.1',
   'tqdm>=4.62',
   'plotly>=5.3',
-  'nest_asyncio>=1.5',
-  'requests_jwt>=0.5.3',
-  'websockets>=12',
-  'matplotlib>=3.10',
+  'websockets>=14',
+  'matplotlib>=3.9',
   'kaleido>=0.2.1'
 ]
 
 [project.optional-dependencies]
 test = [
-  "pytest < 5.0.0",
-  "pytest-cov[all]"
+  "pytest>=7",
+  "pytest-cov"
 ]
 
 [project.urls]
-"Homepage" = "https://github.com/RudgeLab/pyFlapjack"
-"Bug Tracker" = "https://github.com/RudgeLab/pyFlapjack/issues"
+"Homepage" = "https://github.com/flapjacksynbio/pyflapjack"
+"Bug Tracker" = "https://github.com/flapjacksynbio/pyflapjack/issues"
